@@ -16,6 +16,7 @@ jobs:
       - run: node node_modules/electron/install.js
         shell: bash
       - run: npm test
+        env: { SHOW: '1' }
   release:
     needs: test
     runs-on: ubuntu-latest
