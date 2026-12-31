@@ -1,0 +1,31 @@
+const TMP=process.env.PSB_TMP;
+const http=require('http'),fs=require('fs'),{dialog}=require('electron'),w=ms=>new Promise(r=>setTimeout(r,ms));let port;const second=fs.existsSync(TMP+'/second');
+exports.before=async()=>{const s=http.createServer((q,r)=>{const p=q.url;r.setHeader('content-type','text/html;charset=utf-8');if(p==='/slow')return setTimeout(()=>r.end('<title>느림</title>slow'),1500);if(p==='/redir'){r.writeHead(302,{location:'/a'});return r.end()}if(p==='/dirty')return r.end('<title>작성</title><body><button id=b>x</button><script>onbeforeunload=e=>{e.preventDefault()}</script>');if(p==='/closer')return r.end('<title>c</title>');r.end(`<title>${p}</title><body style="margin:0"><input id=i style="width:300px;height:40px"><button id=f onclick="document.body.requestFullscreen()">full</button>`)});await new Promise(r=>s.listen(38211,'127.0.0.1',r));port=38211};
+exports.run=async({win,createTab,tabs,active,activate,ov,ovView,prefs,hist,closeTab})=>{let bad=0;const L=(n,ok,x='')=>{if(!ok)bad++;console.log('T>',ok?'ok  ':'FAIL',n,x)};const ui=x=>win.webContents.executeJavaScript(x),mu=x=>ovView.webContents.executeJavaScript(x),B='http://127.0.0.1:38211';
+const key=(wc,keyCode,...modifiers)=>{for(const type of ['keyDown','keyUp'])wc.sendInputEvent({type,keyCode,modifiers})};const click=(wc,x,y,button='left')=>{for(const type of ['mouseDown','mouseUp'])wc.sendInputEvent({type,x,y,button,clickCount:1})};
+const shot=()=>w(200);
+process.on('uncaughtException',e=>L('main 예외',false,e.stack));win.webContents.on('console-message',e=>{if(e.level==='error')L('UI console',false,e.message)});
+try{await w(700);
+if(second&&process.env.PSB_FRESH==='1'){L('켜면 새 탭 하나',tabs().length===1&&active().page==='newtab',tabs().map(t=>t.title).join());console.log('T> 실패',bad);return win.close()}
+if(second){L('탭 복원',tabs().length===3,tabs().map(t=>t.title).join());L('활성 탭만 로드',tabs().filter(t=>t.view.webContents.getURL()).length===1);L('활성 탭 유지',active().want===B+'/b',active().want);L('설정 유지',prefs().engine==='naver');L('기록 유지',hist.map.size>=3);const b=win.getBounds();L('창 크기 유지',b.width===1000&&b.height===700,JSON.stringify(b));
+const t=tabs().find(t=>t.id!==activeId(tabs,active));activate(t.id);await w(500);L('누르면 로드',!!t.view.webContents.getURL());console.log('T> 실패',bad);return win.close()}
+const t=createTab(B+'/a');await w(500);const wc=t.view.webContents;
+click(wc,50,20);wc.sendInputEvent({type:'char',keyCode:'x'});await w(150);L('페이지 입력',(await wc.executeJavaScript('i.value'))==='x');
+key(wc,'K','control');await w(200);L('Ctrl+K 포커스',await ui(`document.activeElement.id==='q'&&q.selectionEnd===q.value.length`));key(win.webContents,'Escape');await w(200);
+await wc.loadURL(B+'/redir');await w(200);L('리다이렉트',wc.getURL()===B+'/a');
+key(wc,'Left','alt');await w(400);
+const n=tabs().length,c=createTab(B+'/closer');await w(400);await c.view.webContents.executeJavaScript('window.close()').catch(()=>{});await w(500);L('window.close()',tabs().length===n,tabs().length+' vs '+n);
+const d=createTab(B+'/dirty');await w(400);click(d.view.webContents,15,15);await w(100);let asked=0;dialog.showMessageBoxSync=()=>{asked++;return 0};d.view.webContents.loadURL(B+'/b').catch(()=>{});await w(700);L('떠나기 확인',asked===1&&d.view.webContents.getURL()===B+'/b',asked);
+const s=createTab(B+'/slow');await w(300);L('로딩 중 중지 버튼',await ui(`document.querySelector('.tab.on .spin')!==null`));closeTab(s.id);await w(300);L('로딩 중 닫기',!tabs().includes(s));
+activate(t.id);await w(200);await wc.executeJavaScript('f.click()',true);await w(700);L('전체화면',t.view.getBounds().y===0);await wc.executeJavaScript('document.exitFullscreen()');await w(700);L('전체화면 해제',t.view.getBounds().y>80);
+let ex=0;dialog.showMessageBox=async()=>{ex++;return{response:1}};await wc.executeJavaScript(`location.href='mailto:a@b.c'`);await w(300);L('외부 앱 확인',ex===1);await wc.executeJavaScript(`location.href='file:///etc/passwd'`);await w(300);L('file: 차단',wc.getURL()===B+'/a'&&ex===1);
+win.setSize(480,420);await w(300);await ui(`document.getElementById('menu').click()`);await shot('narrow');L('좁은 창 메뉴 안 잘림',await mu(`(()=>{const r=m.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()`));key(ovView.webContents,'Escape');await w(200);key(wc,'P','control','shift');await shot('narrowp');L('팔레트 첫 항목',await mu(`document.querySelector('#pl .row').classList.contains('at')`));key(ovView.webContents,'Escape');await w(200);
+key(wc,',','control');await shot('narrows');closeTab(tabs().at(-1).id);
+win.setSize(1000,700);await w(300);
+for(let i=0;i<5000;i++)hist.map.set('https://ex.com/p/'+i,{u:'https://ex.com/p/'+i,t:'세그먼트 문제 '+i,n:1+i%9,at:Date.now()-i*6e4});const z=performance.now();for(let i=0;i<20;i++)hist.suggest('세그 '+i);const per=(performance.now()-z)/20;L('제안 속도',per<12,per.toFixed(1)+'ms');for(const k of [...hist.map.keys()])if(k.includes('ex.com'))hist.map.delete(k);
+const N=tabs().length,mem=()=>win.contentView.children.length;const v=mem();for(let i=0;i<15;i++){const x=createTab(B+'/a',{background:true});await w(40);closeTab(x.id)}L('탭 뷰 누수 없음',mem()===v&&tabs().length===N);
+await ui(`shell.send('set',{k:'engine',v:'naver'});shell.send('set',{k:'evil',v:1})`);await w(150);L('설정 검증',prefs().engine==='naver'&&!('evil' in prefs()));
+while(tabs().length>1&&tabs().some(x=>x.page))closeTab(tabs().find(x=>x.page).id);createTab(B+'/c');await w(300);activate(d.id);await w(200);while(tabs().length>3)closeTab(tabs().find(x=>x.id!==d.id).id);
+L('탭 유지 기본값 꺼짐',prefs().keepTabs===false);fs.writeFileSync(TMP+'/second','');await ui(`shell.send('set',{k:'keepTabs',v:${!process.env.PSB_FRESH}})`);await w(200);if(process.env.PSB_FRESH==='restart')fs.writeFileSync(TMP+'/profile/restore-once','');
+}catch(e){L('예외',false,e.stack)}console.log('T> 실패',bad);win.close()};
+const activeId=(tabs,active)=>active().id;

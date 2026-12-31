@@ -1,0 +1,39 @@
+name: release
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: release
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+        shell: bash
+      - run: npm test
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - id: v
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v=$(node -p "require('./package.json').version"); echo "v=$v" >> "$GITHUB_OUTPUT"
+          gh release view "v$v" >/dev/null 2>&1 && echo "new=0" >> "$GITHUB_OUTPUT" || echo "new=1" >> "$GITHUB_OUTPUT"
+      - if: steps.v.outputs.new == '1'
+        env: { GH_TOKEN: '${{ github.token }}', V: '${{ steps.v.outputs.v }}' }
+        run: |
+          npm ci
+          sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+          mkdir -p dist && node tools/make-update.js dist/Browser-update.upd
+          npx electron-packager . Browser --platform=win32 --arch=x64 --out=dist --no-asar --icon=icon.ico --ignore='^/(test|tools|dist|\.github)'
+          makensis -V2 -DOUT="$PWD/dist/Browser-Setup.exe" -DSRC="$PWD/dist/Browser-win32-x64" -DVER="$V" tools/installer.nsi
+          gh release create "v$V" dist/Browser-Setup.exe dist/Browser-update.upd dist/latest.json --title "$V" --generate-notes

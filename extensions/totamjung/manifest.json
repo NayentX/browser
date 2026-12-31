@@ -1,0 +1,63 @@
+{
+  "manifest_version": 3,
+  "name": "토탐정",
+  "description": "[BOJ-Extension] 알고리즘 분류 가리개 & 랜덤 디펜스, 토탐정!",
+  "version": "1.3.4",
+  "icons": {
+    "16": "icon/16.png",
+    "32": "icon/32.png",
+    "48": "icon/48.png",
+    "96": "icon/96.png",
+    "128": "icon/128.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://solved.ac/api/v3/search/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "/*"
+      ],
+      "matches": [
+        "https://www.acmicpc.net/*",
+        "https://solved.ac/*"
+      ]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_ui": {
+    "open_in_tab": true,
+    "page": "options.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://solved.ac/*",
+        "https://www.acmicpc.net/*"
+      ],
+      "run_at": "document_idle",
+      "js": [
+        "content-scripts/content.js"
+      ]
+    },
+    {
+      "matches": [
+        "https://solved.ac/*",
+        "https://www.acmicpc.net/*"
+      ],
+      "run_at": "document_start",
+      "css": [
+        "content-scripts/injectionScript.css"
+      ],
+      "js": [
+        "content-scripts/injectionScript.js"
+      ]
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2vp2M0k3UGw9/VOJsHzsTRi1BJscgCDIhXjyv88debrO36G+oizfmDVSaeeE21K6VM1ZaeGCXAKFlxR8f7wWgc+DgZi0TwJMxE2uLbSddqEukxOfKxF1cjj/u7FCGYv5h1aQ2QhGf8UTfE8x63zY6B7AkiOWQwi6uGKZi2ItbtaeTiaFjgGnGKL7cMn7B/ods6HeQVxC3Xz+bSRLOOtHPvdjx6clAOvTqiAO+x0zd7p3mEQ8BRQqPxhK7QtSsR0C7TvhNGFuMntK2X1oZFPvlCiRlO8NCro826QwDBNVo2mTRHkvHJwepVwyazVnzoebs7aDXs/cM44/t7ok1eSHBwIDAQAB"
+}

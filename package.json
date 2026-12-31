@@ -1,0 +1,20 @@
+{
+  "name": "browser",
+  "version": "0.6.0",
+  "description": "Browser",
+  "main": "boot.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/omnibox.test.js && node test/run.js",
+    "update": "node tools/make-update.js dist/Browser-update.upd"
+  },
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.3"
+  },
+  "productName": "Browser",
+  "updateRepo": "NayentX/browser",
+  "private": true
+}
