@@ -26,7 +26,7 @@ const LIST = {
     return (await shell.ask('history', q)).slice(0, 200).flatMap((x) => { const d = day(x.at), h = d === last ? [] : [el('h3', { textContent: d })]; last = d; return [...h, sRow(fav(null), x.t || x.u, clock(x.at), false, [sAct('stop', '기록에서 삭제', () => shell.send('hist-remove', x.u))], { title: x.u, ...openers(x.u) })]; });
   },
   async downloads(f) {
-    return (await shell.ask('downloads')).filter((d) => f(d.name)).map((d) => { const run = d.state === 'progressing', ok = d.state === 'completed' && !d.gone; return sRow(fav(null, 'downloads'), d.name, run ? (d.total ? `${Math.round((d.got / d.total) * 100)}%` : size(d.got)) : ok ? size(d.got) : d.gone ? '없음' : '실패', false, run ? [sAct('stop', '취소', () => shell.send('dl-cancel', d.id))] : [], { onclick: () => { if (ok) shell.send(d.openable ? 'dl-open' : 'dl-show', d.id); } }); });
+    return (await shell.ask('downloads')).filter((d) => f(d.name)).map((d) => { const run = d.state === 'progressing', ok = d.state === 'completed' && !d.gone; return sRow(fav(null, 'downloads'), d.name, run ? (d.total ? `${Math.round((d.got / d.total) * 100)}%` : size(d.got)) : ok ? size(d.got) : d.gone ? '없음' : d.state === 'paused' ? '끊김' : '실패', false, run ? [sAct('stop', '취소', () => shell.send('dl-cancel', d.id))] : [], { onclick: () => { if (d.state === 'paused') shell.send('dl-resume', d.id); else if (ok) shell.send(d.openable ? 'dl-open' : 'dl-show', d.id); } }); });
   },
 };
 const EMPTY = { tabs: '맞는 탭이 없어', marks: '북마크가 없어', history: '기록이 없어', downloads: '받은 파일이 없어' };

@@ -4,7 +4,7 @@ const root = path.join(__dirname, '..'), electron = require('electron');
 function once(name, tmp) {
   return new Promise((done) => {
     const env = { ...process.env, PSB_TEST: path.join(__dirname, `${name}.js`), PSB_TMP: tmp }; delete env.NODE_OPTIONS;
-    const p = spawn(electron, ['.', `--user-data-dir=${path.join(tmp, 'profile')}`], { cwd: root, env }); let out = '';
+    const p = spawn(electron, ['.', '--force-prefers-no-reduced-motion', `--user-data-dir=${path.join(tmp, 'profile')}`], { cwd: root, env }); let out = '';
     p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
     const t = setTimeout(() => p.kill(), 120000);
     p.on('close', () => { clearTimeout(t); const ok = /T> 실패 0/.test(out) && !/T> FAIL/.test(out); console.log(`${ok ? '통과' : '실패'}: ${name}`); console.log(ok ? `  ${process.env.SHOW ? out.split('\n').filter((l) => l.startsWith('T>')).join('\n') : ''}${(out.match(/T> ok/g) || []).length}개 확인` : out.slice(-6000)); done(ok); });

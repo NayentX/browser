@@ -24,10 +24,10 @@ const VIEWS = {
   async downloads() {
     const list = await shell.ask('downloads');
     const rows = list.map((d) => {
-      const run = d.state === 'progressing', info = run ? `${size(d.got)}${d.total ? ` / ${size(d.total)}` : ''}` : d.state === 'completed' ? (d.gone ? '파일이 옮겨졌거나 삭제됨' : `${size(d.got)} · ${day(d.at)} ${clock(d.at)}`) : d.state === 'cancelled' ? '취소됨' : '실패';
+      const run = d.state === 'progressing', info = run ? `${size(d.got)}${d.total ? ` / ${size(d.total)}` : ''}` : d.state === 'completed' ? (d.gone ? '파일이 옮겨졌거나 삭제됨' : `${size(d.got)} · ${day(d.at)} ${clock(d.at)}`) : d.state === 'cancelled' ? '취소됨' : d.state === 'paused' ? `${size(d.got)}에서 끊김` : '실패';
       const mid = el('div', {}, el('b', { textContent: d.name }), el('div', { className: 'sub', textContent: info })); mid.className = 'dl';
       if (run && d.total) { const b = el('div', { className: 'bar' }); b.style.setProperty('--p', `${(d.got / d.total) * 100}%`); mid.append(b); }
-      const act = run ? [btn('취소', () => shell.send('dl-cancel', d.id))] : d.state === 'completed' && !d.gone ? [...(d.openable ? [btn('열기', () => shell.send('dl-open', d.id))] : []), btn('폴더 열기', () => shell.send('dl-show', d.id))] : [btn('다시 받기', () => shell.send('open-bg', d.url))];
+      const act = run ? [btn('취소', () => shell.send('dl-cancel', d.id))] : d.state === 'paused' ? [btn('이어받기', () => shell.send('dl-resume', d.id)), btn('취소', () => shell.send('dl-cancel', d.id))] : d.state === 'completed' && !d.gone ? [...(d.openable ? [btn('열기', () => shell.send('dl-open', d.id))] : []), btn('폴더 열기', () => shell.send('dl-show', d.id))] : [btn('다시 받기', () => shell.send('open-bg', d.url))];
       return el('div', { className: 'li' }, mid, ...act);
     });
     return { title: '다운로드', tools: list.some((d) => d.state !== 'progressing') ? [btn('목록 비우기', () => shell.send('dl-clear'))] : [], rows: rows.length ? rows : [none('받은 파일이 없어')] };

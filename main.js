@@ -330,18 +330,29 @@ function setupDownloads() {
     // 다운로드만 하려고 열린 빈 탭은 닫는다
     const t = tabs.find((x) => x.wc === wc);
     if (t && !t.committed && tabs.length > 1) setImmediate(() => { closeTab(t.id); closed.pop(); });
-    item.on('updated', () => { d.got = item.getReceivedBytes(); d.total = item.getTotalBytes(); push(); pageData('downloads'); });
+    let tries = 0;
+    item.on('updated', (_x, state) => {
+      if (item.getReceivedBytes() > d.got) tries = 0;
+      d.got = item.getReceivedBytes(); d.total = item.getTotalBytes();
+      // 연결이 끊기면 done이 아니라 여기로 온다. 몇 번 이어받아 보고 안 되면 멈춘 상태로 보여준다
+      if (state === 'interrupted') {
+        if (++tries <= 3 && item.canResume()) setTimeout(() => { if (d.state === 'progressing' && item.canResume()) item.resume(); }, tries * 1000);
+        else { d.state = 'paused'; toast(d.name, '다운로드가 끊겼어', [{ label: '이어받기', click: () => resumeDownload(d) }], 10000); }
+      }
+      push(); pageData('downloads');
+    });
     item.once('done', (_x, state) => {
       d.state = state; d.got = item.getReceivedBytes();
       if (item.getSavePath()) { d.path = item.getSavePath(); d.name = path.basename(d.path); }
       if (state === 'cancelled' && !item.getSavePath()) downloads = downloads.filter((x) => x !== d);
-      writeJson('downloads.json', downloads.filter((x) => x.state !== 'progressing')); push(); pageData('downloads');
+      writeJson('downloads.json', downloads.filter((x) => !['progressing', 'paused'].includes(x.state))); push(); pageData('downloads');
       if (state === 'completed') toast(d.name, '다운로드 완료', [...(OPENABLE.test(d.name) ? [{ label: '열기', click: () => shell.openPath(d.path) }] : []), { label: '폴더 열기', click: () => shell.showItemInFolder(d.path) }], 6000);
       else if (state === 'interrupted') toast(d.name, '다운로드 실패', [{ label: '다시 시도', click: () => ses.downloadURL(d.url) }], 8000);
     });
     push(); pageData('downloads');
   });
 }
+function resumeDownload(d) { if (d?.state !== 'paused') return; if (d.item?.canResume()) { d.state = 'progressing'; d.item.resume(); } else { downloads = downloads.filter((x) => x !== d); ses.downloadURL(d.url); } push(); pageData('downloads'); }
 function pageData(kind) { if (active()?.page === kind || (prefs.sideOpen && prefs.sideView === kind)) win.webContents.send('page-data', kind); }
 
 // ---------- 오버레이: 메뉴·팔레트·주소 제안·알림·링크 주소 ----------
@@ -673,7 +684,7 @@ const UI = {
   find: (a) => nav((wc) => { if (a.text) wc.findInPage(a.text, { forward: !a.back, findNext: !a.next }); else { wc.stopFindInPage('clearSelection'); found = null; push(); } }),
   'hist-remove': (u) => { hist.remove(u); pageData('history'); }, 'hist-clear': () => { hist.clear(); pageData('history'); },
   'dl-open': (id) => { const d = downloads.find((x) => x.id === id); if (d && OPENABLE.test(d.name)) shell.openPath(d.path); }, 'dl-show': (id) => { const d = downloads.find((x) => x.id === id); if (d) shell.showItemInFolder(d.path); },
-  'dl-cancel': (id) => downloads.find((x) => x.id === id)?.item?.cancel(), 'dl-clear': () => { downloads = downloads.filter((d) => d.state === 'progressing'); writeJson('downloads.json', []); push(); pageData('downloads'); },
+  'dl-resume': (id) => resumeDownload(downloads.find((x) => x.id === id)), 'dl-cancel': (id) => downloads.find((x) => x.id === id)?.item?.cancel(), 'dl-clear': () => { downloads = downloads.filter((d) => ['progressing', 'paused'].includes(d.state)); writeJson('downloads.json', []); push(); pageData('downloads'); },
   set: ({ k, v }) => { if (!['engine', 'keepTabs', 'askSave', 'history', 'showMarks', 'autoUpdate', 'rail', 'status'].includes(k) || typeof v !== typeof prefs[k]) return; prefs[k] = v; savePrefs(); layout(); push(); pageData('settings'); },
   'perm-remove': (k) => { delete prefs.perms[k]; savePrefs(); pageData('settings'); }, update: () => commands().update.click(),
   'clear-site': async () => {
