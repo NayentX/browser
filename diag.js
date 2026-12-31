@@ -1,0 +1,1 @@
+const {spawnSync}=require('child_process');const e={...process.env};const r=spawnSync(require('electron'),['diag-app.js','--user-data-dir='+require('path').join(require('os').tmpdir(),'ud')],{encoding:'utf8',env:e,timeout:120000});console.log(r.stdout,r.stderr.slice(-3000))
