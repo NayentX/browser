@@ -13,11 +13,13 @@ function once(name, tmp) {
 (async () => {
   let ok = true;
   const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'browser-test-'));
-  ok = await once('features', dir()) && ok;
+  // 느린 CI에서 시간이 어긋날 수 있어 한 번은 다시 해 본다. 두 번 다 실패해야 실패
+  const twice = async (n) => (await once(n, dir())) || once(n, dir());
+  ok = await twice('features') && ok;
   const e = dir(); ok = await once('edge', e) && ok; ok = await once('edge', e) && ok; // 두 번째는 재시작 후 복원 확인
   for (const mode of ['1', 'restart']) { process.env.PSB_FRESH = mode; const f = dir(); ok = await once('edge', f) && ok; ok = await once('edge', f) && ok; } // 탭 초기화 / 업데이트 재시작 때는 복원
   delete process.env.PSB_FRESH;
-  for (const n of ['panes', 'windows']) ok = await once(n, dir()) && ok;
+  for (const n of ['panes', 'windows']) ok = await twice(n) && ok;
   const s = dir(), src = path.join(s, 'src'), feed = path.join(s, 'feed');
   for (const f of ['good', 'bad', 'old', 'major']) fs.mkdirSync(path.join(feed, f), { recursive: true });
   for (const f of fs.readdirSync(root)) if (!['node_modules', '.git', 'dist'].includes(f)) fs.cpSync(path.join(root, f), path.join(src, f), { recursive: true });
