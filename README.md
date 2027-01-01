@@ -7,4 +7,4 @@ Electron으로 만든 개인용 브라우저. [Releases](https://github.com/Naye
 배포: package.json 버전을 올려 main에 푸시하면 Windows에서 테스트한 뒤 릴리스가 만들어진다
 설치 파일을 새로 낼 때만 `node tools/make-update.js --base` 실행 (Electron 교체, boot.js/updater.js 변경 시)
 
-토탐정: https://github.com/wzrabbit/boj-totamjung (MIT, 요술토끼) 1.3.4를 빌드하고 manifest에 key만 추가함. 글꼴: Pretendard (OFL)
+토탐정: https://github.com/wzrabbit/boj-totamjung (MIT, 요술토끼) 1.3.4에 BOJ 새 주소(acmicpc.net)를 추가해 빌드하고 manifest에 key를 넣음. 글꼴: Pretendard (OFL)

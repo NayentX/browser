@@ -1,6 +1,6 @@
 const t=require('node:test'),a=require('assert'),{parse}=require('../omnibox');
 t('omnibox',()=>{const u=s=>parse(s)?.url;
-a.equal(u('1000'),'https://www.acmicpc.net/problem/1000');a.equal(u(' 34567 '),'https://www.acmicpc.net/problem/34567');
+a.equal(u('1000'),'https://acmicpc.net/problem/1000');a.equal(u(' 34567 '),'https://acmicpc.net/problem/34567');
 a.equal(u('s *g1..p5'),'https://solved.ac/search?query=*g1..p5');a.equal(u('oj.nayent.kr'),'https://oj.nayent.kr');
 a.equal(u('localhost:3000/a'),'http://localhost:3000/a');a.match(u('세그먼트 트리'),/google/);a.match(u('javascript:alert(1)'),/google/);a.match(u('file:///etc'),/google/);a.equal(parse('  '),null)});
 

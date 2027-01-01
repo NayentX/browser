@@ -26,7 +26,7 @@ let downloads = [], asks = [];
 let tree = null; // 창 분할 (panes.js)
 let prefs = {
   showMarks: true, engine: 'google', keepTabs: false, askSave: false, history: true, perms: {}, autoUpdate: true, rail: true, sideOpen: false, sideView: 'tabs', sideW: 264, status: true, extOff: [], extHide: [],
-  bookmarks: [{ title: 'BOJ', url: 'https://www.acmicpc.net/' }, { title: 'solved.ac', url: 'https://solved.ac/' }, { title: 'NOJ', url: 'https://oj.nayent.kr/' }],
+  bookmarks: [{ title: 'BOJ', url: 'https://acmicpc.net/' }, { title: 'solved.ac', url: 'https://solved.ac/' }, { title: 'NOJ', url: 'https://oj.nayent.kr/' }],
 };
 const savePrefs = () => writeJson('prefs.json', zen ? { ...prefs, ...zen } : prefs);
 
@@ -807,6 +807,8 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   prefs = { ...prefs, ...readJson('prefs.json', {}) };
   if (!Array.isArray(prefs.bookmarks)) prefs.bookmarks = [];
+  // BOJ가 www 없는 주소로 옮겼다
+  for (const b of prefs.bookmarks) if (/^https:\/\/www\.acmicpc\.net\//.test(b.url)) b.url = b.url.replace('//www.', '//');
   hist = new History(data('history.json'));
   ses = session.fromPartition(prof.incognito ? 'incognito' : 'persist:main'); // persist:가 없으면 메모리에만 남는다
   prof.mark(); if (!prof.incognito && !prof.id) { prof.sweep(); setInterval(prof.sweep, 60000).unref?.(); }

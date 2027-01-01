@@ -22,6 +22,7 @@
         "/*"
       ],
       "matches": [
+        "https://acmicpc.net/*",
         "https://www.acmicpc.net/*",
         "https://solved.ac/*"
       ]
@@ -37,6 +38,7 @@
   "content_scripts": [
     {
       "matches": [
+        "https://acmicpc.net/*",
         "https://solved.ac/*",
         "https://www.acmicpc.net/*"
       ],
@@ -47,6 +49,7 @@
     },
     {
       "matches": [
+        "https://acmicpc.net/*",
         "https://solved.ac/*",
         "https://www.acmicpc.net/*"
       ],
