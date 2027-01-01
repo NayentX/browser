@@ -17,6 +17,10 @@ jobs:
         shell: bash
       - run: npm test
         env: { SHOW: '1' }
+      - name: 실제 사이트 확인
+        run: node test/run.js live
+        env: { SHOW: '1' }
+        continue-on-error: true
   release:
     needs: test
     runs-on: ubuntu-latest

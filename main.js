@@ -6,6 +6,8 @@ const { parse, search, ENGINES } = require('./omnibox');
 const { History } = require('./history');
 const P = require('./panes');
 const prof = require('./profiles');
+const store = require('./extstore');
+const { ExtApi } = require('./extapi');
 
 const RAIL = 46, STRIP = 42, TOOLBAR = 44, MARKS = 34, ROW = 42, STATUS = 24;
 const NEWTAB = pathToFileURL(path.join(__dirname, 'ui', 'newtab.html')).href;
@@ -23,12 +25,20 @@ let finding = false, found = null, ready = null, quitting = false;
 let downloads = [], asks = [];
 let tree = null; // 창 분할 (panes.js)
 let prefs = {
-  showMarks: true, engine: 'google', keepTabs: false, askSave: false, history: true, perms: {}, autoUpdate: true, rail: true, sideOpen: false, sideView: 'tabs', sideW: 264, status: true,
+  showMarks: true, engine: 'google', keepTabs: false, askSave: false, history: true, perms: {}, autoUpdate: true, rail: true, sideOpen: false, sideView: 'tabs', sideW: 264, status: true, extOff: [], extHide: [],
   bookmarks: [{ title: 'BOJ', url: 'https://www.acmicpc.net/' }, { title: 'solved.ac', url: 'https://solved.ac/' }, { title: 'NOJ', url: 'https://oj.nayent.kr/' }],
 };
 const savePrefs = () => writeJson('prefs.json', zen ? { ...prefs, ...zen } : prefs);
 
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+const urlArg = (argv) => argv.slice(1).filter((a) => /^https?:\/\//i.test(a)).slice(-1)[0];
+app.on('second-instance', (_e, argv) => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); const u = urlArg(argv); if (u) createTab(u); } });
+// 아이디·비밀번호를 요구하는 사이트(HTTP 인증)
+app.on('login', (e, wc, _d, info, cb) => {
+  const t = tabs.find((x) => x.wc === wc); if (!t || info.isProxy) return;
+  e.preventDefault(); if (t.id !== activeId) activate(t.id);
+  let sent = false; const stop = () => { if (!sent) { sent = true; cb(); } };
+  prompt(`${info.host} 아이디`, '', (user) => { sent = true; prompt(`${info.host} 비밀번호`, '', (pw) => { cb(user, pw); cb = () => {}; }, { secret: true, cancel: () => cb() }); }, { cancel: stop });
+});
 
 const active = () => tabs.find((t) => t.id === activeId);
 const isWeb = (u) => /^https?:\/\//i.test(u);
@@ -46,16 +56,17 @@ function createTab(url = NEWTAB, { background = false, lazy = null, at = null } 
   view.setBackgroundColor('#ffffff');
   const tab = { id: nextId++, view, title: PAGES[pageOf(url)] || host(url) || '새 탭', icon: null, loading: false, error: null, want: url, page: pageOf(url), committed: false, lazy: !!lazy, audible: false };
   if (lazy) { tab.title = lazy.title || tab.title; tab.icon = lazy.icon || null; }
-  const wc = tab.wc = view.webContents; // 닫힌 뒤에는 view.webContents가 사라지므로 따로 들고 있는다
+  const wc = tab.wc = view.webContents; tab.wcId = wc.id; // 닫힌 뒤에는 view.webContents가 사라지므로 따로 들고 있는다
   if (at === null) tabs.push(tab); else tabs.splice(at, 0, tab);
+  if (xapi) { xapi.watch(tab); xapi.tabEvent('onCreated', tab); }
   win.contentView.addChildView(view, 0);
   view.setVisible(false);
 
   const arrived = (u) => {
     const fromShell = tab.page || !tab.committed;
-    tab.committed = true; tab.page = pageOf(u);
+    tab.committed = true; tab.want = u; tab.page = pageOf(u);
     if (tab.page) { tab.title = PAGES[tab.page]; tab.icon = null; }
-    showActive();
+    layout(); showActive();
     if (tab.id === activeId && !finding) { if (fromShell && !tab.page) wc.focus(); else if (tab.page && !fromShell) win.webContents.focus(); }
     if (isWeb(u) && prefs.history && !prof.incognito) { hist.visit(u, tab.page ? '' : wc.getTitle()); pageData('history'); }
     push(); save();
@@ -76,7 +87,7 @@ function createTab(url = NEWTAB, { background = false, lazy = null, at = null } 
   wc.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') fail(tab, wc.getURL() || tab.want, 'CRASHED'); });
   wc.on('will-navigate', (e) => { if (!allowed(e.url)) { e.preventDefault(); external(e.url); } });
   // 작성 중인 내용이 있는 페이지를 떠날 때. 처리하지 않으면 Electron은 이동을 조용히 막는다
-  wc.on('will-prevent-unload', (e) => { if (dialog.showMessageBoxSync(win, { message: '이 페이지에서 나갈까?', detail: '저장하지 않은 내용은 사라져.', buttons: ['나가기', '머무르기'], cancelId: 1, defaultId: 1 }) === 0) e.preventDefault(); });
+  wc.on('will-prevent-unload', (e) => { if (dialog.showMessageBoxSync(win, { message: '이 페이지에서 나갈까?', detail: '저장하지 않은 내용은 사라져.', buttons: ['나가기', '머무르기'], cancelId: 1, defaultId: 1 }) === 0) e.preventDefault(); else clearTimeout(tab.closing); });
   wc.setWindowOpenHandler(({ url: u, disposition }) => {
     if (!isWeb(u) && !isExt(u) && u !== 'about:blank') { external(u); return { action: 'deny' }; }
     // 로그인 팝업 등은 opener가 필요하므로 별도 창으로 유지
@@ -129,6 +140,8 @@ function activate(id, focus = true) {
   const t = tabs.find((x) => x.id === id);
   if (!t) return;
   if (id !== activeId) { if (linkText) showStatus(''); if (finding) closeFind(false); hideOverlay('status'); hideOverlay('suggest'); }
+  if (id !== activeId) closeExtPopup();
+  if (id !== activeId && xapi) setImmediate(() => xapi.tabEvent('onActivated', byId(id)));
   activeId = id; t.used = Date.now();
   layout(); showActive();
   (split() || [t]).forEach(wake);
@@ -158,7 +171,9 @@ function focusPane(way) { if (!inTree()) return; const id = P.neighbor(P.rects(t
 function closeTab(id) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
-  const [t] = tabs.splice(i, 1), url = curUrl(t);
+  clearTimeout(tabs[i].closing);
+  const [t] = tabs.splice(i, 1), url = curUrl(t), wcId = t.wcId;
+  if (!quitting) xapi?.tabGone(wcId);
   if (isWeb(url)) closed.push({ url, at: i });
   asks = asks.filter((a) => { if (a.tab === id) a.cb(false); return a.tab !== id; });
   win.contentView.removeChildView(t.view);
@@ -170,6 +185,12 @@ function closeTab(id) {
     if (mate) activate(mate); else if (tabs.length) activate(tabs[Math.min(i, tabs.length - 1)].id); else createTab();
   }
   layout(); showActive(); push(); save();
+}
+// 사용자가 닫을 때는 작성 중인 내용이 있는지 페이지에 먼저 묻는다. 응답이 없는 페이지는 잠시 뒤 강제로 닫는다
+function askClose(id) {
+  const t = byId(id); if (!t) return;
+  if (t.page || t.error || !t.committed || t.wc.isCrashed()) { closeTab(id); return; }
+  clearTimeout(t.closing); t.closing = setTimeout(() => closeTab(id), 1500); t.wc.close({ waitForBeforeUnload: true });
 }
 function reopen() { const c = closed.pop(); if (c) createTab(c.url, { at: Math.min(c.at, tabs.length) }); }
 function openPage(p) { const t = tabs.find((x) => x.page === p); if (t) activate(t.id); else if (active()?.page === 'newtab') active().wc.loadURL(pageUrl(p)).catch(() => {}); else createTab(pageUrl(p)); }
@@ -184,7 +205,7 @@ function geometry() {
   const [w, full] = win.getContentSize(), h = full - (prefs.status ? STATUS : 0), rail = prefs.rail ? RAIL : 0;
   let side = prefs.sideOpen ? Math.min(Math.max(200, prefs.sideW), w - rail - 300) : 0;
   if (side < 180) side = 0; // 창이 좁으면 사이드바를 접는다
-  const x = rail + side, y = STRIP + TOOLBAR + (prefs.showMarks ? MARKS : 0) + (finding ? ROW : 0) + (asks.some((a) => a.tab === activeId) ? ROW : 0);
+  const x = rail + side, y = STRIP + TOOLBAR + (prefs.showMarks ? MARKS : 0) + (finding ? ROW : 0) + (asks.some((a) => a.tab === activeId) || storeOffer(active()) ? ROW : 0);
   return { rail, side, x, y, w: Math.max(0, w - x), h: Math.max(0, h - y), full: { x: 0, y: 0, width: w, height: full } };
 }
 const stage = () => { const g = geometry(); return { x: g.x, y: g.y, w: g.w, h: g.h }; };
@@ -235,7 +256,8 @@ function sendState() {
     url: shown, loading: !!t?.loading, error: t?.error || null, page: t?.error ? null : t?.page || null,
     canBack: !!h?.canGoBack(), canForward: !!h?.canGoForward(),
     bookmarks: prefs.bookmarks, showMarks: prefs.showMarks, bookmarked: prefs.bookmarks.some((b) => b.url === url), finding, found, updateReady: ready,
-    ask: ask ? { host: ask.host, what: ask.what } : null, dl: downloads.length ? { busy: run.length, pct: total ? Math.round((got / total) * 100) : 0 } : null,
+    ask: ask ? { text: `${ask.host}에서 ${ask.what}려고 해`, yes: '허용', no: '차단' } : storeOffer(t) ? { text: installing ? '확장을 받는 중…' : '이 확장을 브라우저에 설치할 수 있어', yes: '설치', no: null, busy: !!installing } : null,
+    exts: xapi ? extensions.filter((x) => !prefs.extHide.includes(x.id)).map((x) => xapi.button(x)).filter(Boolean).slice(0, 6) : [], dl: downloads.length ? { busy: run.length, pct: total ? Math.round((got / total) * 100) : 0 } : null,
   });
 }
 
@@ -264,33 +286,114 @@ function windowBounds() {
 }
 
 // ---------- 확장 ----------
+let xapi = null, extKeys = {}, extPop = null;
+const extDirs = new Map(); // id -> { dir, builtin, m } 꺼 둔 확장도 포함
+const extName = (x, t) => store.text(x.path || x.dir, x.manifest || x.m, t);
 function optionsUrl(e) { const p = e.manifest.options_ui?.page || e.manifest.options_page; return p ? new URL(p, e.url).href : null; }
+async function turnOn(dir) {
+  const x = await ses.extensions.loadExtension(dir);
+  extensions = [...extensions.filter((e) => e.id !== x.id), x]; extKeys = xapi.keys(); return x;
+}
+function turnOff(id) {
+  closeExtPopup(); tabs.filter((t) => curUrl(t).startsWith(`chrome-extension://${id}/`)).forEach((t) => closeTab(t.id));
+  if (extensions.some((e) => e.id === id)) ses.extensions.removeExtension(id);
+  extensions = extensions.filter((e) => e.id !== id); xapi.forget(id); extKeys = xapi.keys();
+}
+function extId(dir, m) { return m.key ? store.idOfKey(Buffer.from(m.key, 'base64')) : require('crypto').createHash('sha256').update(dir, process.platform === 'win32' ? 'utf16le' : 'utf8').digest('hex').slice(0, 32).replace(/./g, (c) => String.fromCharCode(97 + parseInt(c, 16))); }
 async function loadExtensions() {
-  ses.registerPreloadScript({ type: 'service-worker', id: 'ext-shim', filePath: path.join(__dirname, 'sw-preload.js') });
-  ses.serviceWorkers.on('running-status-changed', ({ versionId, runningStatus }) => {
-    if (runningStatus !== 'starting') return;
-    const sw = ses.serviceWorkers.getWorkerFromVersionID(versionId);
-    if (!sw?.scope.startsWith('chrome-extension://')) return;
-    sw.ipc.removeHandler('ext-call');
-    sw.ipc.handle('ext-call', (_e, name, arg) => {
-      const ext = ses.extensions.getAllExtensions().find((x) => sw.scope.startsWith(x.url));
-      if (!ext || !win) return null;
-      if (name === 'openOptionsPage' && optionsUrl(ext)) openUnique(optionsUrl(ext));
-      if (name === 'tabs.create') {
-        const t = createTab(arg?.url ? new URL(arg.url, ext.url).href : NEWTAB, { background: arg?.active === false });
-        return t && { id: t.wc.id, url: arg?.url };
-      }
-      return null;
-    });
-  });
-  const userDir = data('extensions');
+  xapi = new ExtApi({ ses, hist, tabs: () => tabs, active, win: () => win, url: curUrl, createTab, closeTab, activate, moveTab, reopen, toast, refresh: push, closed: () => closed, name: extName, clickExt, openOptions: (x) => { if (optionsUrl(x)) openUnique(optionsUrl(x)); }, marks: () => prefs.bookmarks, setMarks: (l) => { prefs.bookmarks = l; savePrefs(); push(); }, searchUrl: (q) => search(q, prefs.engine).url });
+  xapi.start();
+  const userDir = data('extensions'), fresh = data('ext-updates');
   fs.mkdirSync(userDir, { recursive: true });
-  for (const dir of [path.join(__dirname, 'extensions'), userDir]) for (const name of fs.readdirSync(dir)) {
-    const p = path.join(dir, name);
-    if (!fs.existsSync(path.join(p, 'manifest.json'))) continue;
-    try { extensions.push(await ses.extensions.loadExtension(p)); } catch (e) { console.error('확장 로드 실패:', name, e.message); }
+  // 받아 둔 확장 업데이트는 확장을 올리기 전인 지금 바꿔 넣는다
+  if (fs.existsSync(fresh)) for (const id of fs.readdirSync(fresh)) try { const to = path.join(userDir, id); if (/^[a-p]{32}$/.test(id) && fs.existsSync(to)) { fs.rmSync(to, { recursive: true, force: true }); fs.renameSync(path.join(fresh, id), to); } else fs.rmSync(path.join(fresh, id), { recursive: true, force: true }); } catch (e) { console.error('확장 업데이트 실패:', id, e.message); }
+  for (const [dir, builtin] of [[path.join(__dirname, 'extensions'), true], [userDir, false]]) for (const name of fs.readdirSync(dir)) {
+    const p = path.join(dir, name); let m;
+    try { m = JSON.parse(fs.readFileSync(path.join(p, 'manifest.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { continue; }
+    const id = extId(p, m); if (extDirs.has(id) && builtin === false && extDirs.get(id).builtin) continue;
+    extDirs.set(id, { dir: p, builtin, m });
+    if (prefs.extOff.includes(id)) continue;
+    try { await turnOn(p); } catch (e) { console.error('확장 로드 실패:', name, e.message); }
   }
 }
+function setExt(id, on) {
+  const d = extDirs.get(id); if (!d) return;
+  prefs.extOff = prefs.extOff.filter((x) => x !== id); if (!on) prefs.extOff.push(id); savePrefs();
+  if (on) turnOn(d.dir).catch((e) => toast('확장을 켜지 못했어', e.message, [], 6000)).finally(() => { push(); pageData('settings'); }); else { turnOff(id); push(); pageData('settings'); }
+}
+async function removeExt(id) {
+  const d = extDirs.get(id); if (!d || d.builtin) return;
+  const a = await dialog.showMessageBox(win, { message: `'${extName(d, d.m.name)}' 확장을 삭제할까?`, detail: '확장이 저장한 설정도 지워져.', buttons: ['삭제', '취소'], cancelId: 1, defaultId: 1 }); if (a.response !== 0) return;
+  turnOff(id); extDirs.delete(id); prefs.extOff = prefs.extOff.filter((x) => x !== id); savePrefs();
+  await ses.clearStorageData({ origin: `chrome-extension://${id}` }).catch(() => {});
+  try { fs.rmSync(d.dir, { recursive: true, force: true }); } catch (e) { toast('파일을 다 지우지 못했어', e.message, [], 5000); }
+  push(); pageData('settings');
+}
+const SAY = { tabs: '열린 탭의 주소와 제목 보기', history: '방문 기록 읽기·수정', bookmarks: '북마크 읽기·수정', cookies: '사이트 쿠키 읽기·수정', downloads: '다운로드 시작', webRequest: '웹 요청 내용 보기', declarativeNetRequest: '콘텐츠 차단', notifications: '알림 표시', webNavigation: '방문하는 페이지 알기', clipboardRead: '클립보드 읽기', sessions: '최근 닫은 탭 보기', management: '다른 확장 보기' };
+const MISS = { userScripts: '사용자 스크립트 실행', nativeMessaging: '다른 프로그램과 연결', debugger: '디버거 연결', proxy: '프록시 설정', tabCapture: '탭 녹화', desktopCapture: '화면 녹화', tabGroups: '탭 그룹' };
+function permSet(m) { const h = [...(m.host_permissions || []), ...(m.content_scripts || []).flatMap((c) => c.matches || []), ...(m.permissions || []).filter((p) => p.includes('://') || p === '<all_urls>')]; return { api: (m.permissions || []).filter((p) => SAY[p]), host: [...new Set(h)] }; }
+function permText(m) {
+  const { api, host: h } = permSet(m), wide = h.some((x) => x === '<all_urls>' || /^(\*|https?):\/\/\*\//.test(x)), names = [...new Set(h.map((x) => x.replace(/^[^:]+:\/\//, '').split('/')[0].replace(/^\*\./, '')))];
+  const l = [...(wide ? ['모든 사이트의 내용 읽기·수정'] : names.length ? [`${names.slice(0, 4).join(', ')}${names.length > 4 ? ` 외 ${names.length - 4}곳` : ''}의 내용 읽기·수정`] : []), ...api.map((p) => SAY[p])];
+  const miss = (m.permissions || []).filter((p) => MISS[p]).map((p) => MISS[p]);
+  return `${l.length ? `할 수 있는 일:\n${l.map((x) => `• ${x}`).join('\n')}` : '특별한 권한이 필요 없어.'}${miss.length ? `\n\n이 브라우저에서 안 되는 기능:\n${miss.map((x) => `• ${x}`).join('\n')}` : ''}`;
+}
+const extNew = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+let installing = null;
+async function installExt(input) {
+  const id = store.idFrom(input); if (!id) { toast('확장을 찾을 수 없어', '크롬 웹 스토어의 확장 주소를 넣어줘', [], 5000); return; }
+  if (extDirs.has(id)) { toast('이미 설치된 확장이야', extName(extDirs.get(id), extDirs.get(id).m.name), [], 4000); return; }
+  if (installing) return;
+  installing = id; push(); const stage = data('ext-staging');
+  try {
+    fs.mkdirSync(stage, { recursive: true });
+    const got = store.unpack(await store.download(id, process.versions.chrome, net.fetch), stage, id), m = JSON.parse(fs.readFileSync(path.join(got.dir, 'manifest.json'), 'utf8')), name = store.text(got.dir, m, m.name);
+    if (m.theme || m.app) throw new Error('테마와 앱은 지원하지 않아');
+    const a = await dialog.showMessageBox(win, { message: `'${name}' 확장을 설치할까?`, detail: permText(m), buttons: ['설치', '취소'], cancelId: 1, defaultId: 0 }); if (a.response !== 0) return;
+    const dir = path.join(data('extensions'), id); fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(got.dir, dir);
+    extDirs.set(id, { dir, builtin: false, m });
+    try { const x = await turnOn(dir); toast('확장을 설치했어', name, [...(optionsUrl(x) ? [{ label: '설정', click: () => openUnique(optionsUrl(x)) }] : []), ...(isWeb(curUrl(active())) ? [{ label: '페이지 새로고침', click: reload }] : [])], 7000); } catch (e) { extDirs.delete(id); fs.rmSync(dir, { recursive: true, force: true }); throw e; }
+  } catch (e) { toast('확장을 설치하지 못했어', e.message, [], 8000); } finally { installing = null; fs.rmSync(stage, { recursive: true, force: true }); push(); pageData('settings'); }
+}
+// 하루에 한 번 확장 업데이트를 받아 두고 다음에 켤 때 적용. 권한이 늘어나면 먼저 묻는다
+async function updateExts() {
+  if (prof.incognito || Date.now() - (prefs.extCheck || 0) < 864e5) return;
+  prefs.extCheck = Date.now(); savePrefs(); const to = data('ext-updates');
+  for (const [id, d] of extDirs) {
+    if (d.builtin || !d.m.update_url?.includes('google.com')) continue;
+    try {
+      const u = `https://clients2.google.com/service/update2/crx?response=updatecheck&acceptformat=crx3&prodversion=${process.versions.chrome}&x=${encodeURIComponent(`id=${id}&v=${d.m.version}&uc`)}`;
+      const v = /<updatecheck[^>]*\sversion="([\d.]+)"/.exec(await (await net.fetch(u, { credentials: 'omit' })).text())?.[1]; if (!v || !extNew(v, d.m.version)) continue;
+      fs.mkdirSync(to, { recursive: true });
+      const got = store.unpack(await store.download(id, process.versions.chrome, net.fetch), to, id), m = JSON.parse(fs.readFileSync(path.join(got.dir, 'manifest.json'), 'utf8')), a = permSet(d.m), b = permSet(m);
+      if (b.api.some((p) => !a.api.includes(p)) || b.host.some((p) => !a.host.includes(p))) { const r = await dialog.showMessageBox(win, { message: `'${extName(d, d.m.name)}' 새 버전이 권한을 더 요구해. 업데이트할까?`, detail: permText(m), buttons: ['업데이트', '지금 버전 유지'], cancelId: 1, defaultId: 1 }); if (r.response !== 0) fs.rmSync(got.dir, { recursive: true, force: true }); }
+    } catch (e) { console.error('확장 업데이트 확인 실패:', id, e.message); }
+  }
+}
+// ---- 툴바 버튼을 누르면 뜨는 팝업
+function closeExtPopup() { if (!extPop) return; const { view } = extPop; extPop = null; win.contentView.removeChildView(view); if (!view.webContents?.isDestroyed()) view.webContents?.close(); if (xapi) xapi.grant = null; }
+function clickExt(id, at) {
+  const x = extensions.find((e) => e.id === id); if (!x || !x.manifest.action) return;
+  if (extPop?.id === id) { closeExtPopup(); return; }
+  closeExtPopup(); hideOverlay('menu', false); const url = xapi.click(x); if (!url) return;
+  const [w, h] = win.getContentSize(), right = Math.min(at?.x ?? w - 52, w - 8), top = at?.y ?? STRIP + TOOLBAR;
+  const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: true, enablePreferredSizeMode: true, spellcheck: false } }), wc = view.webContents, me = extPop = { id, view };
+  const fit = (pw, ph) => { const cw = Math.max(40, Math.min(800, pw, w - 16)), ch = Math.max(30, Math.min(600, ph, h - top - 8)); view.setBounds({ x: Math.max(8, right - cw), y: top, width: cw, height: ch }); };
+  view.setBackgroundColor('#ffffff'); view.setBorderRadius(10); fit(320, 200); view.setVisible(false);
+  wc.on('preferred-size-changed', (_e, s) => { if (extPop === me && s.width && s.height) fit(s.width, s.height); });
+  wc.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'Escape') { e.preventDefault(); setImmediate(closeExtPopup); } });
+  wc.setWindowOpenHandler(({ url: u }) => { if (isWeb(u) || isExt(u)) setImmediate(() => { closeExtPopup(); createTab(u); }); return { action: 'deny' }; });
+  wc.on('will-navigate', (e) => { if (!e.url.startsWith(x.url)) { e.preventDefault(); if (isWeb(e.url)) { createTab(e.url); } } });
+  wc.once('destroyed', () => { if (extPop === me) closeExtPopup(); });
+  wc.once('did-finish-load', () => { if (extPop !== me) return; view.setVisible(true); wc.focus(); setTimeout(() => wc.on('blur', () => setTimeout(() => { if (extPop === me && !wc.isDestroyed() && !wc.isFocused() && !wc.isDevToolsOpened()) closeExtPopup(); }, 80)), 200); });
+  win.contentView.addChildView(view); wc.loadURL(url).catch(() => closeExtPopup());
+}
+function extButtonMenu({ id, x, y }) {
+  const e = extensions.find((v) => v.id === id); if (!e) return;
+  popup([{ label: '설정', enabled: !!optionsUrl(e), click: () => openUnique(optionsUrl(e)) }, { label: '툴바에서 숨기기', click: () => { prefs.extHide.push(id); savePrefs(); push(); } }, { label: '끄기', click: () => setExt(id, false) }, { label: '삭제', enabled: !extDirs.get(id)?.builtin, click: () => removeExt(id) }], { x, y });
+}
+// 지금 탭이 스토어의 확장 페이지면 설치를 제안한다
+function storeOffer(t) { if (prof.incognito || !t || t.error) return null; const id = /^https:\/\/chromewebstore\.google\.com\/detail\//.test(curUrl(t)) && store.idFrom(curUrl(t)); return id && !extDirs.has(id) ? id : null; }
 
 // ---------- 권한 ----------
 const PERM = { notifications: '알림을 보내', geolocation: '위치를 확인하', media: '카메라·마이크를 쓰', 'clipboard-read': '클립보드를 읽으' };
@@ -309,7 +412,7 @@ function setupPermissions() {
   });
 }
 function answer(v) {
-  const i = asks.findIndex((a) => a.tab === activeId); if (i < 0) return;
+  const i = asks.findIndex((a) => a.tab === activeId); if (i < 0) { if (v === true && storeOffer(active())) installExt(storeOffer(active())); return; }
   const [a] = asks.splice(i, 1);
   if (v !== null) { prefs.perms[a.key] = v; savePrefs(); }
   a.cb(v === true); layout(); push();
@@ -368,8 +471,8 @@ function setupOverlay() {
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.control && i.shift && i.code === 'KeyP') { e.preventDefault(); setImmediate(() => hideOverlay('palette')); } });
   win.contentView.addChildView(ovView);
-  win.on('blur', () => { hideOverlay('menu', false); hideOverlay('suggest'); hideOverlay('status'); });
-  win.on('resize', () => { hideOverlay('menu'); hideOverlay('palette'); hideOverlay('suggest'); hideOverlay('status'); if (ov?.mode === 'toast') ovView.setBounds(toastBounds()); });
+  win.on('blur', () => { if (!extPop?.view.webContents?.isDevToolsOpened()) closeExtPopup(); hideOverlay('menu', false); hideOverlay('suggest'); hideOverlay('status'); });
+  win.on('resize', () => { closeExtPopup(); hideOverlay('menu'); hideOverlay('palette'); hideOverlay('suggest'); hideOverlay('status'); if (ov?.mode === 'toast') ovView.setBounds(toastBounds()); });
   return wc.loadFile(path.join(__dirname, 'ui', 'menu.html'));
 }
 function showOverlay(mode, payload, items, bounds, focus = false) {
@@ -385,7 +488,7 @@ function showOverlay(mode, payload, items, bounds, focus = false) {
 }
 function hideOverlay(mode, refocus = true) {
   if (!ov || ov.mode !== mode) return;
-  const { owner } = ov; ov = null;
+  const { owner, cancel } = ov; ov = null; if (cancel) setImmediate(cancel);
   ovView.webContents.send('overlay', null);
   // 빈 화면이 한 번 그려진 뒤 숨겨야 다음에 열 때 옛 내용이 비치지 않는다
   clearTimeout(ovHide); ovHide = setTimeout(() => { ovHide = null; if (!ov) ovView.setVisible(false); }, 50);
@@ -435,7 +538,7 @@ ipcMain.on('ov', (e, cmd, a, b) => {
   if (e.sender !== ovView?.webContents || !ov) return;
   if (cmd === 'close') { if (ov.mode === 'toast') { clearTimeout(toastTimer); pendingToast = null; } hideOverlay(ov.mode); return; }
   if (cmd === 'status-hit' && ov.mode === 'status') { const t = ov.payload.text; statusRight = !statusRight; const [w, h] = win.getContentSize(), b2 = ovView.getBounds(); showOverlay('status', { text: t, right: statusRight }, [], { ...b2, x: statusRight ? w - b2.width : 0, y: h - 28 }); return; }
-  if (cmd === 'submit' && ov.done) { const f = ov.done, v = String(a).trim(); hideOverlay('palette'); if (v) f(v); return; }
+  if (cmd === 'submit' && ov.done) { const f = ov.done, v = ov.payload.secret ? String(a) : String(a).trim(); if (v) ov.cancel = null; hideOverlay('palette'); if (v) f(v); return; }
   if (cmd === 'drop' && ov.mode === 'drop') { const { tab, target, side } = { tab: ov.items[0], ...a }; hideOverlay('drop'); if (byId(tab) && byId(target) && ['left', 'right', 'top', 'bottom', 'center'].includes(side)) dropTab(tab, target, side); return; }
   if (cmd !== 'pick') return;
   const it = ov.items[a];
@@ -515,7 +618,7 @@ function commands() {
   return {
     newTab: { label: '새 탭', key: 'Ctrl+T', click: () => createTab() },
     reopen: { label: '닫은 탭 다시 열기', key: 'Ctrl+Shift+T', enabled: closed.length > 0, click: reopen },
-    closeTab: { label: '탭 닫기', key: 'Ctrl+W', click: () => closeTab(activeId) },
+    closeTab: { label: '탭 닫기', key: 'Ctrl+W', click: () => askClose(activeId) },
     dup: { label: '탭 복제', enabled: page, click: () => createTab(curUrl(t), { at: tabs.indexOf(t) + 1 }) },
     reload: { label: '새로고침', key: 'Ctrl+R', click: reload },
     hard: { label: '캐시 무시하고 새로고침', key: 'Ctrl+Shift+R', enabled: page, click: () => wc.reloadIgnoringCache() },
@@ -541,6 +644,9 @@ function commands() {
     full: { label: '전체 화면', key: 'F11', click: () => win.setFullScreen(!win.isFullScreen()) },
     update: { label: ready ? `다시 시작해서 ${ready}로 업데이트` : REPO ? '업데이트 확인' : '업데이트 파일 열기', key: boot.version, hot: !!ready, click: ready ? restart : REPO ? () => checkOnline(true) : pickUpdate },
     ...(REPO && { updateFile: { label: '업데이트 파일 열기', click: pickUpdate } }),
+    extAdd: { label: '확장 추가', enabled: !prof.incognito, click: () => prompt('크롬 웹 스토어의 확장 주소나 ID', '', installExt) },
+    extStore: { label: '크롬 웹 스토어 열기', click: () => createTab('https://chromewebstore.google.com/category/extensions?hl=ko') },
+    extManage: { label: '확장 관리', click: () => { openPage('settings'); setTimeout(() => win?.webContents.send('page-data', 'goto-ext'), 250); } },
     extDir: { label: '확장 폴더 열기', click: () => shell.openPath(data('extensions')) },
     palette: { label: '명령 팔레트', key: 'Ctrl+Shift+P', click: () => setImmediate(palette) },
     quit: { label: '종료', click: () => win.close() },
@@ -571,9 +677,9 @@ function profileMenu(at) {
 }
 function openMain() { require('child_process').spawn(process.execPath, app.isPackaged ? [] : [boot.base, `--user-data-dir=${prof.home}`], { detached: true, stdio: 'ignore' }).unref(); }
 // 한 줄 입력
-function prompt(title, value, done) { hideOverlay('menu', false); hideOverlay('palette', false); showOverlay('palette', { input: true, title, value, items: [] }, [], fullBounds(), true); ov.done = done; }
+function prompt(title, value, done, { secret = false, cancel = null } = {}) { hideOverlay('menu', false); hideOverlay('palette', false); showOverlay('palette', { input: true, secret, title, value, items: [] }, [], fullBounds(), true); ov.done = done; ov.cancel = cancel; }
 function extMenu(at) {
-  popup([...(extensions.length ? extensions.map((e) => ({ label: e.name, key: e.version, enabled: !!optionsUrl(e), click: () => openUnique(optionsUrl(e)) })) : [{ label: '설치된 확장 없음', enabled: false }]), SEP, commands().extDir], at);
+  popup([...(extensions.length ? extensions.map((e) => { const b = xapi.button(e); return { label: extName(e, e.manifest.name).slice(0, 40), key: b?.badge || '', enabled: !!b || !!optionsUrl(e), click: () => { if (b?.popup || (b && !optionsUrl(e))) clickExt(e.id, at); else openUnique(optionsUrl(e)); } }; }) : [{ label: '설치된 확장 없음', enabled: false }]), SEP, commands().extAdd, commands().extManage], at);
 }
 function palette() {
   if (ov?.mode === 'palette') { hideOverlay('palette'); return; }
@@ -582,7 +688,7 @@ function palette() {
   const items = [
     ...tabs.filter((t) => t.id !== activeId && t.page !== 'newtab').map((t) => ({ label: t.title, sub: host(curUrl(t)), kind: '탭', click: () => activate(t.id) })),
     ...Object.values(c).filter((x) => x.enabled !== false).map((x) => ({ ...x, kind: '명령' })),
-    ...extensions.filter(optionsUrl).map((e) => ({ label: `${e.name} 설정`, kind: '명령', click: () => openUnique(optionsUrl(e)) })),
+    ...extensions.filter(optionsUrl).map((e) => ({ label: `${extName(e, e.manifest.name)} 설정`, kind: '명령', click: () => openUnique(optionsUrl(e)) })),
     ...prefs.bookmarks.map((b) => ({ label: b.title, sub: b.url, kind: '북마크', click: () => go({ url: b.url }) })),
     ...hist.recent('', 400).map((x) => ({ label: x.t || x.u, sub: x.u, kind: '기록', click: () => go({ url: x.u }) })),
   ];
@@ -596,7 +702,7 @@ function tabMenu({ id, x, y }) {
     { label: '복제', enabled: isWeb(url), click: () => createTab(url, { at: i + 1 }) },
     { label: t.wc.isAudioMuted() ? '음소거 해제' : '음소거', click: () => mute(t) },
     { label: '오른쪽에 나란히', enabled: id !== activeId, click: () => putBeside(id, activeId, 'right') }, { label: '아래에 나란히', enabled: id !== activeId, click: () => putBeside(id, activeId, 'bottom') }, SEP,
-    { label: '닫기', key: 'Ctrl+W', click: () => closeTab(id) },
+    { label: '닫기', key: 'Ctrl+W', click: () => askClose(id) },
     { label: '다른 탭 모두 닫기', enabled: tabs.length > 1, click: () => { activate(id); tabs.filter((v) => v.id !== id).forEach((v) => closeTab(v.id)); } },
     { label: '오른쪽 탭 닫기', enabled: i < tabs.length - 1, click: () => { if (tabs.findIndex((v) => v.id === activeId) > i) activate(id); tabs.slice(i + 1).forEach((v) => closeTab(v.id)); } },
   ], { x, y });
@@ -610,6 +716,7 @@ function contextMenu(tab, p) {
     { label: '복사', key: 'Ctrl+C', enabled: p.editFlags.canCopy, click: () => wc.copy() },
     { label: '붙여넣기', key: 'Ctrl+V', enabled: p.editFlags.canPaste, click: () => wc.paste() }, SEP);
   else if (sel) m.push({ label: '복사', key: 'Ctrl+C', click: () => wc.copy() }, { label: `“${sel.length > 16 ? `${sel.slice(0, 16)}…` : sel}” 검색`, click: () => createTab(search(sel, prefs.engine).url, { at: next }) }, SEP);
+  const more = xapi ? xapi.menu(p, tab) : []; if (more.length) m.push(...more, SEP);
   m.push(
     { label: '뒤로', key: 'Alt+←', enabled: wc.navigationHistory.canGoBack(), click: goBack },
     { label: '새로고침', key: 'Ctrl+R', click: reload },
@@ -621,7 +728,7 @@ function contextMenu(tab, p) {
 // ---------- 단축키 ----------
 // 한글 입력 상태에서도 되도록 code로 판정. Alt+숫자는 토탐정 단축키라 건드리지 않는다
 const KEYS = {
-  'C+KeyK': focusBar, 'C+KeyL': focusBar, F6: focusBar, 'C+KeyT': () => createTab(), 'CS+KeyT': reopen, 'C+KeyW': () => closeTab(activeId), 'C+F4': () => closeTab(activeId),
+  'C+KeyK': focusBar, 'C+KeyL': focusBar, F6: focusBar, 'C+KeyT': () => createTab(), 'CS+KeyT': reopen, 'C+KeyW': () => askClose(activeId), 'C+F4': () => askClose(activeId),
   'C+Tab': () => cycle(1), 'CS+Tab': () => cycle(-1), 'C+PageDown': () => cycle(1), 'C+PageUp': () => cycle(-1),
   'C+KeyR': reload, F5: reload, 'CS+KeyR': () => commands().hard.click(), 'C+F5': () => commands().hard.click(),
   'C+Equal': () => zoom(0.5), 'CS+Equal': () => zoom(0.5), 'C+NumpadAdd': () => zoom(0.5), 'C+Minus': () => zoom(-0.5), 'C+NumpadSubtract': () => zoom(-0.5), 'C+Digit0': () => zoom(0), 'C+Numpad0': () => zoom(0),
@@ -633,7 +740,7 @@ for (let n = 1; n <= 9; n++) KEYS[`C+Digit${n}`] = () => { const t = n === 9 ? t
 function shortcuts(e, i) {
   if (i.type !== 'keyDown') return;
   const mod = `${i.control || i.meta ? 'C' : ''}${i.alt ? 'A' : ''}${i.shift ? 'S' : ''}`;
-  const f = i.code === 'Escape' && !mod && finding ? closeFind : KEYS[(mod ? `${mod}+` : '') + i.code];
+  const f = i.code === 'Escape' && !mod && finding ? closeFind : (KEYS[(mod ? `${mod}+` : '') + i.code] || extKeys[`${mod}+${i.code}`]);
   if (f) { e.preventDefault(); setImmediate(f); }
 }
 
@@ -660,16 +767,16 @@ ipcMain.handle('ask', async (e, what, a) => {
   if (what === 'suggest') return suggest(String(a.q), a.rect);
   if (what === 'history') return hist.recent(String(a || ''), 500);
   if (what === 'downloads') return downloads.map((d) => ({ ...d, openable: OPENABLE.test(d.name), gone: d.state === 'completed' && !fs.existsSync(d.path) }));
-  if (what === 'settings') return { prefs, engines: Object.entries(ENGINES).map(([id, x]) => ({ id, name: x.name })), version: boot.version, electron: process.versions.electron, chrome: process.versions.chrome, ready, online: !!REPO, incognito: prof.incognito, profiles: prof.list().map((p) => ({ ...p, here: p.id === prof.id })), themes: prof.THEMES, win32: process.platform === 'win32', permNames: { notifications: '알림', geolocation: '위치', media: '카메라·마이크', 'clipboard-read': '클립보드 읽기' } };
+  if (what === 'settings') return { prefs, engines: Object.entries(ENGINES).map(([id, x]) => ({ id, name: x.name })), version: boot.version, electron: process.versions.electron, chrome: process.versions.chrome, ready, online: !!REPO, exts: [...extDirs].map(([id, d]) => { const x = extensions.find((e) => e.id === id); return { id, name: extName(d, d.m.name), version: d.m.version, text: extName(d, d.m.description).slice(0, 160), icon: xapi.icon({ path: d.dir, manifest: d.m }, d.m.icons), on: !!x, builtin: d.builtin, options: !!x && !!optionsUrl(x), button: !!d.m.action, shown: !prefs.extHide.includes(id), miss: (d.m.permissions || []).filter((p) => MISS[p]).map((p) => MISS[p]) }; }), incognito: prof.incognito, profiles: prof.list().map((p) => ({ ...p, here: p.id === prof.id })), themes: prof.THEMES, win32: process.platform === 'win32', permNames: { notifications: '알림', geolocation: '위치', media: '카메라·마이크', 'clipboard-read': '클립보드 읽기' } };
   return null;
 });
 const UI = {
-  ready: () => push(), new: () => createTab(), activate, close: closeTab, move: moveTab, back: goBack, forward: goForward, reload, stop: () => nav((wc) => wc.stop()),
+  ready: () => push(), new: () => createTab(), activate, close: askClose, move: moveTab, back: goBack, forward: goForward, reload, stop: () => nav((wc) => wc.stop()),
   go: (v) => { hideOverlay('suggest'); go(parse(String(v), prefs.engine)); }, open: (u) => { if (allowed(u)) go({ url: u }); }, 'open-bg': (u) => createTab(u, { background: true }),
   blur: () => { hideOverlay('suggest'); nav((wc, t) => { if (!t.page && !t.error) wc.focus(); }); },
   'suggest-close': () => hideOverlay('suggest'), 'suggest-sel': (i) => { if (ov?.mode === 'suggest') ovView.webContents.send('select', i); },
   'suggest-pick': (i) => { const it = ov?.mode === 'suggest' && ov.items[i]; if (it) { hideOverlay('suggest'); it.click(); } },
-  bookmark: toggleBookmark, mute: (id) => { const t = tabs.find((x) => x.id === id); if (t) mute(t); }, 'tab-menu': tabMenu, 'ext-menu': extMenu, 'menu-menu': mainMenu, page: openPage, answer,
+  bookmark: toggleBookmark, mute: (id) => { const t = tabs.find((x) => x.id === id); if (t) mute(t); }, 'tab-menu': tabMenu, 'ext-menu': extMenu, 'ext-click': ({ id, x, y }) => clickExt(id, { x, y }), 'ext-button-menu': extButtonMenu, 'ext-set': ({ id, on }) => setExt(id, !!on), 'ext-remove': removeExt, 'ext-add': () => commands().extAdd.click(), 'ext-store': () => commands().extStore.click(), 'ext-options': (id) => { const e = extensions.find((v) => v.id === id); if (e && optionsUrl(e)) openUnique(optionsUrl(e)); }, 'ext-show': (id) => { prefs.extHide = prefs.extHide.includes(id) ? prefs.extHide.filter((v) => v !== id) : [...prefs.extHide, id]; savePrefs(); push(); pageData('settings'); }, 'menu-menu': mainMenu, page: openPage, answer,
   'mark-menu': ({ url, x, y }) => popup([{ label: '새 탭에서 열기', click: () => createTab(url) }, { label: '주소 복사', click: () => clipboard.writeText(url) }, { label: '이름 바꾸기', click: () => { if (!(prefs.sideOpen && prefs.sideView === 'marks')) setSide('marks'); setTimeout(() => { win.webContents.focus(); win.webContents.send('rename-mark', url); }, 60); } }, { label: '삭제', click: () => { prefs.bookmarks = prefs.bookmarks.filter((b) => b.url !== url); savePrefs(); push(); } }], { x, y }),
   'mark-move': ({ from, to }) => { const l = prefs.bookmarks, a = l.findIndex((b) => b.url === from), b = l.findIndex((v) => v.url === to); if (a >= 0 && b >= 0) { l.splice(b, 0, l.splice(a, 1)[0]); savePrefs(); push(); } },
   'find-close': () => closeFind(), side: setSide, // 창이 그리는 매 프레임의 폭을 받아 페이지 위치를 맞춘다
@@ -725,10 +832,11 @@ app.whenReady().then(async () => {
   await setupOverlay();
   if (!prof.incognito) await loadExtensions(); // Electron은 메모리 세션에 확장을 올릴 수 없다
   restore();
+  { const u = urlArg(process.argv); if (u) createTab(u); }
   boot.ok();
-  const auto = () => { if (prefs.autoUpdate && app.isPackaged && !prof.incognito) checkOnline(); };
+  const auto = () => { if (prefs.autoUpdate && app.isPackaged && !prof.incognito) { checkOnline(); updateExts(); } };
   setTimeout(auto, 8000); setInterval(auto, 4 * 3600e3);
   setInterval(checkInbox, 20000); win.on('focus', checkInbox);
-  if (test) test.run({ app, win, ses, createTab, tabs: () => tabs, active, extensions, activate, ov: () => ov, ovView, prefs: () => prefs, hist, downloads: () => downloads, asks: () => asks, toast, popup, closeTab, checkOnline, tree: () => tree, P, layout, prof, boot, dragTab, setTree, commands });
+  if (test) test.run({ app, win, ses, createTab, tabs: () => tabs, active, extensions, activate, ov: () => ov, ovView, prefs: () => prefs, hist, downloads: () => downloads, asks: () => asks, toast, popup, closeTab, checkOnline, tree: () => tree, P, layout, prof, boot, dragTab, setTree, commands, installExt, extDirs, xapi: () => xapi, extPop: () => extPop, clickExt, setExt, exts: () => extensions });
 });
 app.on('window-all-closed', () => app.quit());

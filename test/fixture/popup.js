@@ -1,0 +1,1 @@
+chrome.tabs.query({ active: true }, async (t) => { const r = await chrome.runtime.sendMessage({ url: 'http://127.0.0.1:38215/c' }); document.getElementById('p').textContent = JSON.stringify({ tab: t[0].title, ...r }); });

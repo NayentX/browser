@@ -65,8 +65,8 @@ ov.on('overlay', (d) => {
   document.documentElement.dataset.theme = d?.theme || document.documentElement.dataset.theme || 'ocean';
   if (mode === 'menu') menuMode(d);
   else if (mode === 'drop') { panes = d.panes; $('dz').hidden = true; $('d').hidden = false; }
-  else if (mode === 'palette' && d.input) { asking = true; all = []; $('pq').value = d.value; $('pq').placeholder = d.title; $('pl').replaceChildren(el('p', { textContent: 'Enter로 확인, Esc로 취소' })); pop($('p')); $('pq').focus(); $('pq').select(); }
-  else if (mode === 'palette') { $('pq').placeholder = '명령, 탭, 북마크, 방문 기록'; all = d.items; $('pq').value = ''; pop($('p')); filter(); $('pq').focus(); }
+  else if (mode === 'palette' && d.input) { asking = true; all = []; $('pq').type = d.secret ? 'password' : 'text'; $('pq').value = d.value; $('pq').placeholder = d.title; $('pl').replaceChildren(el('p', { textContent: 'Enter로 확인, Esc로 취소' })); pop($('p')); $('pq').focus(); $('pq').select(); }
+  else if (mode === 'palette') { $('pq').type = 'text'; $('pq').placeholder = '명령, 탭, 북마크, 방문 기록'; all = d.items; $('pq').value = ''; pop($('p')); filter(); $('pq').focus(); }
   else if (mode === 'suggest') suggestMode(d);
   else if (mode === 'toast') { toastMode(d); if (was && was !== 'toast') $('t').classList.remove('in'); }
   else if (mode === 'status') { $('u').textContent = d.text; $('u').className = d.right ? 'r' : ''; $('u').hidden = false; }

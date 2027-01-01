@@ -78,7 +78,7 @@ function renderTabs(s) {
   first = false;
   if (activeShown !== s.activeId || fresh.length) { activeShown = s.activeId; els.get(s.activeId)?.d.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
 }
-let reloadIcon;
+let reloadIcon, extsKey;
 function why(e) {
   if (e === 'CRASHED') return ['페이지가 멈췄어', '메모리가 부족하거나 페이지에 문제가 있을 수 있어.'];
   if (/INTERNET_DISCONNECTED|NETWORK_CHANGED/.test(e)) return ['인터넷에 연결되어 있지 않아', '와이파이나 랜선 연결을 확인해 봐.'];
@@ -101,7 +101,16 @@ function render(s) {
   $('home').hidden = s.page !== 'newtab';
   $('warn').hidden = !/^http:\/\/(?!(localhost|127\.0\.0\.1)([:/]|$))/.test(s.url);
   $('dl').hidden = !s.dl; if (s.dl) { $('dl').classList.toggle('busy', s.dl.busy > 0); $('dl').style.setProperty('--p', `${s.dl.pct}%`); }
-  $('ask').hidden = !s.ask; if (s.ask) $('ask').firstElementChild.textContent = `${s.ask.host}에서 ${s.ask.what}려고 해`;
+  $('ask').hidden = !s.ask; if (s.ask) { $('ask').firstElementChild.textContent = s.ask.text; $('yes').textContent = s.ask.yes; $('yes').disabled = !!s.ask.busy; $('no').hidden = !s.ask.no; $('no').textContent = s.ask.no || ''; $('later').hidden = !s.ask.no; }
+  const xk = JSON.stringify(s.exts);
+  if (xk !== extsKey) {
+    extsKey = xk;
+    $('extbar').replaceChildren(...s.exts.map((x) => {
+      const at = (e) => { const b = e.currentTarget.getBoundingClientRect(); return { id: x.id, x: Math.round(b.right), y: Math.round(b.bottom) + 6 }; };
+      const b = el('button', { className: 'ib', title: x.title, ariaLabel: x.title, onclick: (e) => shell.send('ext-click', at(e)), oncontextmenu: (e) => { e.preventDefault(); shell.send('ext-button-menu', { id: x.id, x: e.clientX, y: e.clientY }); } }, x.icon ? el('img', { src: x.icon, alt: '', draggable: false }) : svg('ext'));
+      if (x.badge) b.append(el('small', { textContent: x.badge })); return b;
+    }));
+  }
   showPage(s.page);
   $('error').hidden = !s.error;
   if (s.error) { const [h, t] = why(s.error); $('ehead').textContent = h; $('etip').textContent = t; $('etext').textContent = s.error === 'CRASHED' ? s.url : `${s.url} · ${s.error}`; }
